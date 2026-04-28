@@ -34,6 +34,16 @@ if (process.argv.slice(2).indexOf("--release") !== -1) {
 if (buildProfile != 'debug' && buildProfile != 'min-size-release')
     throw new Error("Either --debug or --release must be passed");
 
+// Optional Cargo features to forward to `cargo build`.
+const cargoFeatures = [];
+if (process.argv.slice(2).indexOf("--midnight") !== -1) {
+    // Bundles the Phase-1 Midnight bridge host-function stubs into the
+    // browser wasm so the resulting light client can host Midnight runtime
+    // blobs without `Error::UnresolvedFunctionCalled`. See
+    // `docs/midnight-integration.md`.
+    cargoFeatures.push("midnight");
+}
+
 // The important step in this script is running `cargo build --target wasm32-unknown-unknown` on
 // the Rust code. This generates a `wasm` file in `target/wasm32-unknown-unknown`.
 // No optional Wasm features is enabled due to being an unstable part of the Rust compiler.
@@ -42,6 +52,7 @@ if (buildProfile != 'debug' && buildProfile != 'min-size-release')
 // and <https://bugzilla.mozilla.org/show_bug.cgi?id=1840710>.
 child_process.execSync(
     "cargo build --package smoldot-light-wasm --target wasm32-unknown-unknown --no-default-features " +
+    (cargoFeatures.length > 0 ? ("--features " + cargoFeatures.join(",") + " ") : "") +
     (buildProfile == 'debug' ? '' : ("--profile " + buildProfile)),
     { 'stdio': 'inherit' }
 );

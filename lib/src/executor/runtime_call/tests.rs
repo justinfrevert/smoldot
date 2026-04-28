@@ -76,6 +76,7 @@ fn execute_blocks() {
                 heap_pages,
                 exec_hint: crate::executor::vm::ExecHint::ExecuteOnceWithNonDeterministicValidation,
                 allow_unresolved_imports: false,
+                midnight_ctx: None,
             })
             .unwrap()
         };

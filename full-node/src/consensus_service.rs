@@ -112,6 +112,23 @@ pub struct Config {
     /// Note that this value doesn't determine the moment when creating the block has ended, but
     /// the moment when creating the block should start its final phase.
     pub slot_duration_author_ratio: u16,
+
+    /// Optional handle to a Cardano db-sync follower. When `Some`, the
+    /// Midnight inherent provider path (landing in Phase CA-2) will source
+    /// `ntobsrve` and `faobsrve` payloads from the live database instead
+    /// of the dev-mode replay provider. See
+    /// `docs/cardano-dbsync-integration.md`.
+    #[cfg(feature = "midnight")]
+    pub cardano_follower: Option<Arc<crate::cardano_follower::CardanoFollower>>,
+
+    /// Cursor store used to persist the Midnight chain's Cardano position
+    /// across restarts. `Some` for the Midnight chain's instance; `None`
+    /// for the relay-chain `ConsensusService` (a relay chain is not
+    /// Midnight and has no Cardano cursor). The dev-mode replay path in
+    /// Phase 5 also uses this store, so it's not gated on the db-sync URL
+    /// being present.
+    #[cfg(feature = "midnight")]
+    pub cardano_cursor_store: Option<Arc<crate::cardano_follower::CursorStore>>,
 }
 
 /// Summary of the state of the [`ConsensusService`].
@@ -287,7 +304,10 @@ impl ConsensusService {
         let mut sync = all::AllSync::new(all::Config {
             chain_information: finalized_chain_information,
             block_number_bytes: config.block_number_bytes,
-            allow_unknown_consensus_engines: false,
+            // Chains such as Midnight emit consensus digest items (e.g. `mcsh`, `MNSV`, `BEEF`)
+            // that smoldot doesn't recognize. They are informational and don't affect block
+            // verification, so tolerate them.
+            allow_unknown_consensus_engines: true,
             sources_capacity: 32,
             blocks_capacity: {
                 // This is the maximum number of blocks between two consecutive justifications.
@@ -321,7 +341,11 @@ impl ConsensusService {
                 module: finalized_code,
                 heap_pages,
                 exec_hint: executor::vm::ExecHint::ValidateAndCompile, // TODO: probably should be decided by the optimisticsync
-                allow_unresolved_imports: false,
+                // Allow unresolved imports so runtimes with host functions unknown to smoldot
+                // (e.g. Midnight's ext_ledger_8_bridge_*) can still be instantiated. A call to
+                // an unresolved function will produce a runtime error at call time.
+                allow_unresolved_imports: true,
+                midnight_ctx: None,
             })
             .map_err(InitError::FinalizedRuntimeInit)?
         };
@@ -356,6 +380,10 @@ impl ConsensusService {
             sub_tasks: FuturesUnordered::new(),
             log_callback: config.log_callback,
             jaeger_service: config.jaeger_service,
+            #[cfg(feature = "midnight")]
+            cardano_follower: config.cardano_follower,
+            #[cfg(feature = "midnight")]
+            cardano_cursor_store: config.cardano_cursor_store,
         };
 
         (config.tasks_executor)(Box::pin(background_sync.run()));
@@ -683,6 +711,19 @@ struct SyncBackground {
 
     /// How to report events about blocks.
     jaeger_service: Arc<jaeger_service::JaegerService>,
+
+    /// Midnight inherent source. Held here so Phase CA-2 can reach it from
+    /// the block-import path. Phase CA-1 only constructs / owns it.
+    #[cfg(feature = "midnight")]
+    #[allow(dead_code)]
+    cardano_follower: Option<Arc<crate::cardano_follower::CardanoFollower>>,
+
+    /// Cursor persistence for the Cardano follower. `Some` on the Midnight
+    /// chain's instance; `None` on the relay-chain one. Phase CA-2 uses it
+    /// to resume after a restart.
+    #[cfg(feature = "midnight")]
+    #[allow(dead_code)]
+    cardano_cursor_store: Option<Arc<crate::cardano_follower::CursorStore>>,
 }
 
 #[derive(Clone)]
@@ -2609,10 +2650,41 @@ impl SyncBackground {
                 (self, true)
             }
             all::ProcessOne::WarpSyncFinished {
+                sync,
                 finalized_body: None,
+                finalized_block_runtime,
                 ..
             } => {
-                unreachable!()
+                // Body-less warp sync finalization: used when `download_bodies: false` (header-only
+                // mode). Reset the database to the finalized header with an empty body.
+                self.sync = sync;
+
+                self.pending_notification = None;
+                self.blocks_notifications.clear();
+
+                self.finalized_runtime = Arc::new(finalized_block_runtime);
+                let finalized_block_header = self
+                    .sync
+                    .as_chain_information()
+                    .as_ref()
+                    .finalized_block_header
+                    .scale_encoding_vec(self.sync.block_number_bytes());
+                self.database
+                    .with_database(move |database| {
+                        database
+                            .reset(&finalized_block_header, iter::empty::<&[u8]>(), None)
+                            .unwrap();
+                    })
+                    .await;
+
+                if matches!(
+                    self.database_catch_up_download,
+                    DatabaseCatchUpDownload::NothingToDownloadCache
+                ) {
+                    self.database_catch_up_download = DatabaseCatchUpDownload::NoDownloadInProgress;
+                }
+
+                (self, true)
             }
             all::ProcessOne::VerifyBlock(verify) => {
                 // TODO: ban peer in case of verification failure
@@ -2661,6 +2733,32 @@ impl SyncBackground {
                 let scale_encoded_header =
                     header_verification_success.scale_encoded_header().to_vec();
 
+                // Build the Cardano-sourced `ntobsrve` + `faobsrve` inherent
+                // payloads if a follower is configured. Gracefully degrades
+                // to empty entries on any per-inherent failure — the block
+                // will still be rejected by `check_inherents`, same as the
+                // pre-CA-2.4 baseline. When `midnight` is off,
+                // `additional_inherents` is always empty.
+                #[cfg(feature = "midnight")]
+                let (additional_inherents, pending_cardano_cursor): (
+                    Vec<([u8; 8], Vec<u8>)>,
+                    Option<crate::cardano_follower::types::CardanoPosition>,
+                ) = match (&self.cardano_follower, &self.cardano_cursor_store) {
+                    (Some(follower), Some(cursor_store)) => {
+                        build_cardano_additional_inherents(
+                            follower,
+                            cursor_store,
+                            header_verification_success.scale_encoded_header(),
+                            block_number_bytes,
+                            &self.log_callback,
+                        )
+                        .await
+                    }
+                    _ => (Vec::new(), None),
+                };
+                #[cfg(not(feature = "midnight"))]
+                let additional_inherents: Vec<([u8; 8], Vec<u8>)> = Vec::new();
+
                 let execute_block_success = match execute_block_and_insert(
                     &self.database,
                     (*parent_runtime_arc).clone(),
@@ -2672,10 +2770,31 @@ impl SyncBackground {
                         .unwrap(),
                     unix_time,
                     is_new_best,
+                    additional_inherents,
                 )
                 .await
                 {
-                    Ok(success) => success,
+                    Ok(success) => {
+                        // The block executed cleanly: `check_inherents`
+                        // passed, `Core_execute_block` passed, DB insert
+                        // succeeded. Persist the new Cardano cursor so the
+                        // next block and any future restart resume from
+                        // here. Failures to write are warned and dropped —
+                        // the next block's producer call will re-derive
+                        // the same position.
+                        #[cfg(feature = "midnight")]
+                        if let (Some(new_cursor), Some(cursor_store)) =
+                            (&pending_cardano_cursor, &self.cardano_cursor_store)
+                        {
+                            if let Err(err) = cursor_store.store(new_cursor) {
+                                self.log_callback.log(
+                                    LogLevel::Warn,
+                                    format!("cardano-cursor-store-failed; err={err}"),
+                                );
+                            }
+                        }
+                        success
+                    }
                     Err(ExecuteBlockError::VerificationFailure(
                         ExecuteBlockVerificationFailureError::DatabaseParentAccess {
                             error: full_sqlite::StorageAccessError::IncompleteStorage,
@@ -2906,32 +3025,23 @@ impl SyncBackground {
                         (self, true)
                     }
                     (sync_out, all::FinalityProofVerifyOutcome::GrandpaCommitError(error)) => {
-                        self.network_service
-                            .ban_and_disconnect(
-                                sender.clone(),
-                                self.network_chain_id,
-                                network_service::BanSeverity::High,
-                                "bad-warp-sync-fragment",
-                            )
-                            .await;
-                        self.log_callback.log(
-                            LogLevel::Warn,
-                            format!(
-                                "finality-proof-verification-failure; sender={sender}, error={}",
-                                error
-                            ),
-                        );
-                        self.sync = sync_out;
-                        (self, true)
-                    }
-                    (sync_out, all::FinalityProofVerifyOutcome::JustificationError(error)) => {
-                        // Errors of type `JustificationEngineMismatch` indicate that the chain
-                        // uses a finality engine that smoldot doesn't recognize. This is a benign
-                        // error that shouldn't lead to a ban.
-                        if !matches!(
+                        // Some commit-verification errors are transient: the target block simply
+                        // hasn't arrived in our tree yet (common during warp sync, when finality
+                        // proofs can race ahead of the headers they reference). The sync state
+                        // machine will naturally retry once the missing blocks arrive, so we
+                        // must not ban the peer that sent the commit.
+                        let transient = matches!(
                             error,
-                            all::JustificationVerifyError::JustificationEngineMismatch
-                        ) {
+                            all::CommitVerifyError::NotEnoughKnownBlocks { .. }
+                                | all::CommitVerifyError::FinalityVerify(
+                                    all::FinalityVerifyError::UnknownTargetBlock { .. }
+                                        | all::FinalityVerifyError::TooFarAhead { .. }
+                                        | all::FinalityVerifyError::EqualToFinalized
+                                        | all::FinalityVerifyError::BelowFinalized,
+                                )
+                                | all::CommitVerifyError::NotGrandpa,
+                        );
+                        if !transient {
                             self.network_service
                                 .ban_and_disconnect(
                                     sender.clone(),
@@ -2942,9 +3052,48 @@ impl SyncBackground {
                                 .await;
                         }
                         self.log_callback.log(
-                            LogLevel::Warn,
+                            if transient { LogLevel::Debug } else { LogLevel::Warn },
                             format!(
-                                "finality-proof-verification-failure; sender={sender}, error={}",
+                                "finality-proof-verification-failure; sender={sender}, transient={transient}, error={}",
+                                error
+                            ),
+                        );
+                        self.sync = sync_out;
+                        (self, true)
+                    }
+                    (sync_out, all::FinalityProofVerifyOutcome::JustificationError(error)) => {
+                        // Benign / transient cases that must not ban the peer:
+                        //   - JustificationEngineMismatch: the chain uses an engine smoldot
+                        //     doesn't recognize (not the peer's fault).
+                        //   - FinalityVerify(UnknownTargetBlock | TooFarAhead): the justification
+                        //     arrived before the header it targets. During warp sync this is
+                        //     routine — the sync state machine will retry naturally.
+                        //   - FinalityVerify(EqualToFinalized | BelowFinalized): the
+                        //     justification is for a block we've already finalized or moved past.
+                        let transient = matches!(
+                            error,
+                            all::JustificationVerifyError::JustificationEngineMismatch
+                                | all::JustificationVerifyError::FinalityVerify(
+                                    all::FinalityVerifyError::UnknownTargetBlock { .. }
+                                        | all::FinalityVerifyError::TooFarAhead { .. }
+                                        | all::FinalityVerifyError::EqualToFinalized
+                                        | all::FinalityVerifyError::BelowFinalized,
+                                ),
+                        );
+                        if !transient {
+                            self.network_service
+                                .ban_and_disconnect(
+                                    sender.clone(),
+                                    self.network_chain_id,
+                                    network_service::BanSeverity::High,
+                                    "bad-warp-sync-fragment",
+                                )
+                                .await;
+                        }
+                        self.log_callback.log(
+                            if transient { LogLevel::Debug } else { LogLevel::Warn },
+                            format!(
+                                "finality-proof-verification-failure; sender={sender}, transient={transient}, error={}",
                                 error
                             ),
                         );
@@ -2955,6 +3104,116 @@ impl SyncBackground {
             }
         }
     }
+}
+
+/// Build the `ntobsrve` + `faobsrve` entries for a block's
+/// `additional_inherents` list, if the block carries an `mcsh` pre-runtime
+/// digest referencing a Cardano block the follower can see. Returns
+/// `(entries, new_cursor)` where `new_cursor` is `Some` if the ntobsrve
+/// producer ran to completion and should be persisted after successful
+/// block import. `faobsrve` is a point-in-time snapshot and doesn't
+/// produce a cursor.
+///
+/// Per-inherent degrade-on-error: ntobsrve's failure doesn't suppress
+/// faobsrve and vice versa. Either successful payload is still emitted,
+/// giving `check_inherents` at least one inherent to work with — though
+/// realistically, if one fails the block verification will fail anyway.
+///
+/// Degradation modes:
+///   * no `mcsh` digest → empty entries, no cursor change (genesis path
+///     or non-partner-chain block)
+///   * ntobsrve query error → warn, skip that entry, keep cursor unchanged
+///   * faobsrve query error → warn, skip that entry
+///   * cursor store read error → warn, start from the default cursor
+///
+/// Cursor persistence is deferred until AFTER `execute_block_and_insert`
+/// returns `Ok(_)` to avoid advancing on a rejected block.
+#[cfg(feature = "midnight")]
+async fn build_cardano_additional_inherents(
+    follower: &std::sync::Arc<crate::cardano_follower::CardanoFollower>,
+    cursor_store: &std::sync::Arc<crate::cardano_follower::CursorStore>,
+    block_header: &[u8],
+    block_number_bytes: usize,
+    log_callback: &std::sync::Arc<dyn crate::LogCallback + Send + Sync>,
+) -> (
+    Vec<([u8; 8], Vec<u8>)>,
+    Option<crate::cardano_follower::types::CardanoPosition>,
+) {
+    use crate::cardano_follower::cardano_encoding::CardanoNetworkId;
+    use crate::cardano_follower::types::{
+        CardanoPosition, FAOBSRVE_INHERENT_IDENTIFIER, NTOBSRVE_INHERENT_IDENTIFIER,
+    };
+
+    let Some(mc_hash) =
+        crate::cardano_follower::extract_mc_hash_from_header(block_header, block_number_bytes)
+    else {
+        return (Vec::new(), None);
+    };
+
+    let start_cursor = match cursor_store.load() {
+        Ok(Some(pos)) => pos,
+        Ok(None) => CardanoPosition::default(),
+        Err(err) => {
+            log_callback.log(
+                crate::LogLevel::Warn,
+                format!("cardano-cursor-load-failed; err={err}; falling back to default cursor"),
+            );
+            CardanoPosition::default()
+        }
+    };
+
+    // Derive the Cardano network id from the mapping-validator bech32
+    // address so the two producers are parameterized consistently.
+    let network_id = match CardanoNetworkId::from_bech32(
+        &follower.config().cnight.mapping_validator_address,
+    ) {
+        Ok(id) => id,
+        Err(err) => {
+            log_callback.log(
+                crate::LogLevel::Warn,
+                format!("cardano-network-id-parse-failed; err={err}"),
+            );
+            // With no network id we can't produce either payload.
+            return (Vec::new(), None);
+        }
+    };
+
+    let capacity = crate::cardano_follower::cnight::DEFAULT_TX_CAPACITY_PER_BLOCK;
+
+    // Run both producers concurrently. They share the same pool and don't
+    // contend on state, so joining them halves the wall-clock cost.
+    let (ntobsrve_res, faobsrve_res) = futures_util::join!(
+        follower.build_ntobsrve(&start_cursor, mc_hash, capacity),
+        follower.build_faobsrve(network_id, mc_hash),
+    );
+
+    let mut entries: Vec<([u8; 8], Vec<u8>)> = Vec::with_capacity(2);
+    let mut new_cursor: Option<CardanoPosition> = None;
+
+    match ntobsrve_res {
+        Ok((payload, next)) => {
+            entries.push((NTOBSRVE_INHERENT_IDENTIFIER, payload));
+            new_cursor = Some(next);
+        }
+        Err(err) => log_callback.log(
+            crate::LogLevel::Warn,
+            format!(
+                "cardano-ntobsrve-build-failed; err={err}; passing empty inherent, block will likely be rejected"
+            ),
+        ),
+    }
+
+    match faobsrve_res {
+        Ok(payload) => entries.push((FAOBSRVE_INHERENT_IDENTIFIER, payload)),
+        Err(err) => log_callback.log(
+            crate::LogLevel::Warn,
+            format!(
+                "cardano-faobsrve-build-failed; err={err}; passing empty inherent, block will likely be rejected"
+            ),
+        ),
+    }
+
+    (entries, new_cursor)
 }
 
 /// Executes the given block. On success, inserts it and its storage into the database.
@@ -2968,6 +3227,7 @@ pub async fn execute_block_and_insert(
     block_body: impl ExactSizeIterator<Item = impl AsRef<[u8]> + Clone> + Clone,
     now_from_unix_epoch: Duration,
     is_new_best: bool,
+    additional_inherents: Vec<([u8; 8], Vec<u8>)>,
 ) -> Result<ExecuteBlockSuccess, ExecuteBlockError> {
     let mut database_accesses_duration = Duration::new(0, 0);
     let mut runtime_build_duration = Duration::new(0, 0);
@@ -2982,6 +3242,7 @@ pub async fn execute_block_and_insert(
                 block_number_bytes,
                 block_body.clone(),
                 now_from_unix_epoch,
+                additional_inherents.clone(),
             )
             .unwrap()
             .fold(Vec::new(), |mut a, b| {
@@ -3150,7 +3411,10 @@ pub async fn execute_block_and_insert(
                 module: &new_code,
                 heap_pages: new_heap_pages,
                 exec_hint: executor::vm::ExecHint::ValidateAndCompile,
-                allow_unresolved_imports: false,
+                // See note at the earlier allow_unresolved_imports site: chains like Midnight
+                // import host functions that smoldot does not implement.
+                allow_unresolved_imports: true,
+                midnight_ctx: None,
             })
             .map_err(ExecuteBlockInvalidBlockError::InvalidNewRuntime)?;
             runtime_build_duration += before_runtime_build.elapsed();

@@ -28,6 +28,19 @@ wasmtime = [
     "dep:wasmtime",
     "std"   # TODO: unfortunately doesn't compile without `std`, but could be fixed
 ]
+# Opt-in integration for the Midnight chain's runtime. Declares the
+# `ext_ledger_8_bridge_*_version_1` host functions so that Midnight runtime
+# blobs instantiate and reach `Core_execute_block`. The dispatch arms are
+# stubs in this phase (Phase 1 of docs/midnight-integration.md); real
+# implementations land in Phases 2–4 and are expected to link the
+# `midnight-*` ledger crates.
+#
+# This feature is intentionally `no_std`-compatible so that
+# `smoldot-light-wasm` can enable it for the browser light client. The
+# stub-call diagnostic uses `eprintln!` only when both `midnight` and
+# `std` are on; otherwise stubs run silently unless an `on_stub_call`
+# callback is wired into `MidnightHostCtx`.
+midnight = []
 
 [dependencies]
 # This section contains only no_std-compatible crates. See below for std-only crates.

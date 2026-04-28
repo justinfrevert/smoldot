@@ -37,13 +37,23 @@
 /// (calling `BlockBuilder_check_inherents`) of blocks that are using older runtime versions will
 /// lead to errors concerning the Aura or Babe modules that should simply be ignored. Authoring
 /// blocks using older runtime versions is not supported anymore.
-#[derive(Debug)]
+///
+/// Chain-specific inherents beyond the built-in `timstap0` timestamp go in
+/// [`InherentData::additional`]. Each entry is a tuple of the 8-byte inherent identifier and its
+/// already-encoded value (typically SCALE-encoded by the caller). The Midnight integration uses
+/// this field for its `ntobsrve` and `faobsrve` Cardano-sourced inherents; see
+/// `docs/cardano-dbsync-integration.md`.
+#[derive(Debug, Default)]
 pub struct InherentData {
     /// Number of milliseconds since the UNIX epoch when the block is generated, ignoring leap
     /// seconds.
     ///
     /// Its identifier passed to the runtime is: `timstap0`.
     pub timestamp: u64,
+    /// Additional chain-specific inherent entries. Smoldot does not interpret these; each tuple
+    /// is passed through to `BlockBuilder_check_inherents` after the built-in `timstap0` entry, in
+    /// the order given. Empty for stock Substrate chains.
+    pub additional: alloc::vec::Vec<([u8; 8], alloc::vec::Vec<u8>)>,
     // TODO: parachain-related inherents are missing
 }
 
@@ -51,15 +61,83 @@ impl InherentData {
     /// Turns this list of inherents into a list that can be passed as parameter to the runtime.
     pub fn as_raw_list(
         &self,
-    ) -> impl ExactSizeIterator<Item = ([u8; 8], impl AsRef<[u8]> + Clone)> + Clone {
-        [(*b"timstap0", self.timestamp.to_le_bytes())].into_iter()
+    ) -> impl ExactSizeIterator<Item = ([u8; 8], alloc::vec::Vec<u8>)> + Clone + use<'_> {
+        // Emit `timstap0` first, then every `additional` entry in order.
+        let built_in = ([
+            (*b"timstap0", self.timestamp.to_le_bytes().to_vec()),
+        ])
+        .into_iter();
+        let additional = self
+            .additional
+            .iter()
+            .map(|(id, value)| (*id, value.clone()));
+        CombinedIter {
+            built_in,
+            additional,
+            additional_len: self.additional.len(),
+        }
     }
 
     /// Turns this list of inherents into a list that can be passed as parameter to the runtime.
     pub fn into_raw_list(
         self,
-    ) -> impl ExactSizeIterator<Item = ([u8; 8], impl AsRef<[u8]> + Clone)> + Clone {
-        // TODO: DRY
-        [(*b"timstap0", self.timestamp.to_le_bytes())].into_iter()
+    ) -> impl ExactSizeIterator<Item = ([u8; 8], alloc::vec::Vec<u8>)> + Clone {
+        let additional_len = self.additional.len();
+        let built_in = ([
+            (*b"timstap0", self.timestamp.to_le_bytes().to_vec()),
+        ])
+        .into_iter();
+        let additional = self.additional.into_iter();
+        CombinedIter {
+            built_in,
+            additional,
+            additional_len,
+        }
+    }
+}
+
+/// Concatenation iterator for the built-in `timstap0` entry plus
+/// [`InherentData::additional`]. Exists because `.chain(..)` on `std::array::IntoIter` doesn't
+/// preserve `ExactSizeIterator`, which `check_inherents_parameter` needs. Clone-capable when both
+/// halves are clone-capable.
+#[derive(Clone)]
+struct CombinedIter<B, A> {
+    built_in: B,
+    additional: A,
+    additional_len: usize,
+}
+
+impl<B, A> Iterator for CombinedIter<B, A>
+where
+    B: Iterator<Item = ([u8; 8], alloc::vec::Vec<u8>)>,
+    A: Iterator<Item = ([u8; 8], alloc::vec::Vec<u8>)>,
+{
+    type Item = ([u8; 8], alloc::vec::Vec<u8>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(b) = self.built_in.next() {
+            return Some(b);
+        }
+        let next = self.additional.next();
+        if next.is_some() {
+            self.additional_len = self.additional_len.saturating_sub(1);
+        }
+        next
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let built_in = self.built_in.size_hint().0;
+        let total = built_in + self.additional_len;
+        (total, Some(total))
+    }
+}
+
+impl<B, A> ExactSizeIterator for CombinedIter<B, A>
+where
+    B: ExactSizeIterator<Item = ([u8; 8], alloc::vec::Vec<u8>)>,
+    A: Iterator<Item = ([u8; 8], alloc::vec::Vec<u8>)>,
+{
+    fn len(&self) -> usize {
+        self.built_in.len() + self.additional_len
     }
 }

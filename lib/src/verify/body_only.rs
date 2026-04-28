@@ -85,11 +85,17 @@ pub const CHECK_INHERENTS_FUNCTION_NAME: &str = "BlockBuilder_check_inherents";
 
 /// Returns a list of buffers that, when concatenated together, forms the parameter to pass to
 /// the `BlockBuilder_check_inherents` function in order to verify the inherents of a block.
+///
+/// `additional_inherents` lets callers supply chain-specific inherent entries beyond the built-in
+/// `timstap0` timestamp. Each entry is the 8-byte inherent identifier plus its already-encoded
+/// value (typically SCALE-encoded by the caller). The entries are appended to the list passed to
+/// the runtime in the order given. Stock Substrate chains should pass an empty vec.
 pub fn check_inherents_parameter(
     block_header: &[u8],
     block_number_bytes: usize,
     block_body: impl ExactSizeIterator<Item = impl AsRef<[u8]> + Clone> + Clone,
     now_from_unix_epoch: Duration,
+    additional_inherents: Vec<([u8; 8], Vec<u8>)>,
 ) -> Result<impl Iterator<Item = impl AsRef<[u8]> + Clone> + Clone, ExecuteBlockParameterError> {
     // The first parameter of `BlockBuilder_check_inherents` is identical to the one of
     // `Core_execute_block`.
@@ -100,11 +106,12 @@ pub fn check_inherents_parameter(
     // tuples containing an "inherent identifier" (`[u8; 8]`) and a value (`Vec<u8>`).
     let inherent_data = inherents::InherentData {
         timestamp: u64::try_from(now_from_unix_epoch.as_millis()).unwrap_or(u64::MAX),
+        additional: additional_inherents,
     };
     let list = inherent_data.into_raw_list();
     let len = util::encode_scale_compact_usize(list.len());
-    let encoded_list = list.flat_map(|(id, value)| {
-        let value_len = util::encode_scale_compact_usize(value.as_ref().len());
+    let encoded_list = list.flat_map(|(id, value): ([u8; 8], Vec<u8>)| {
+        let value_len = util::encode_scale_compact_usize(value.len());
         let value_and_len = iter::once(value_len)
             .map(either::Left)
             .chain(iter::once(value).map(either::Right));

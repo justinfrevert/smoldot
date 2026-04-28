@@ -59,6 +59,11 @@ pub(super) struct ClientSpec {
     // TODO: revisit this field in the future to maybe bring compatibility with Substrate
     #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
     pub(super) block_number_bytes: Option<u8>,
+    /// Optional SCALE-encoded genesis block header, as a hex string. Required for chains whose
+    /// genesis header is not reconstructible from `(state_trie_root, empty_digest)`, e.g. chains
+    /// that emit consensus digest items or include extrinsics at genesis.
+    #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
+    pub(super) genesis_header: Option<HexString>,
     pub(super) properties: Option<Box<serde_json::value::RawValue>>,
     #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
     // TODO: make use of this

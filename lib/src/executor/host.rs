@@ -214,6 +214,7 @@ pub use vm::HeapPages;
 pub use zstd::Error as ModuleFormatError;
 
 mod functions;
+pub mod midnight;
 mod tests;
 mod zstd;
 
@@ -237,6 +238,13 @@ pub struct Config<TModule> {
     /// a [`Error::UnresolvedFunctionCalled`] error will be generated if the module tries to call
     /// an unresolved function.
     pub allow_unresolved_imports: bool,
+
+    /// Context used by the `ext_ledger_8_bridge_*_version_1` stub dispatch
+    /// arms. Only meaningful when the `midnight` feature is enabled; kept
+    /// in `Config` unconditionally so that all `Config` construction sites
+    /// have the same shape regardless of feature flags. Pass `None` for the
+    /// default context (empty state key, no stub logger).
+    pub midnight_ctx: Option<midnight::MidnightHostCtx>,
 }
 
 /// Behavior if the `ext_storage_proof_size_storage_proof_size_version_1` host function is called.
@@ -304,6 +312,12 @@ struct VmCommon {
     /// Total number of pages of Wasm memory. This is equal to `heap_base / 64k` (rounded up) plus
     /// `heap_pages`.
     memory_total_pages: HeapPages,
+
+    /// Context for the Midnight bridge host functions. See
+    /// `docs/midnight-integration.md`. Only consulted when the `midnight`
+    /// feature is enabled; otherwise inert.
+    #[cfg_attr(not(feature = "midnight"), allow(dead_code))]
+    midnight_ctx: midnight::MidnightHostCtx,
 }
 
 impl HostVmPrototype {
@@ -407,6 +421,7 @@ impl HostVmPrototype {
                 registered_functions,
                 heap_pages: config.heap_pages,
                 memory_total_pages,
+                midnight_ctx: config.midnight_ctx.unwrap_or_default(),
             }),
         };
 
@@ -2356,6 +2371,150 @@ impl ReadyToRun {
                     inner: self.inner,
                     resume_value: None,
                 })
+            }
+
+            // ------------------------------------------------------------------
+            // Midnight `ext_ledger_8_bridge_*_version_1` host functions (Phase 1).
+            //
+            // Each arm:
+            //   1. Consumes and discards the runtime's arguments with the right
+            //      macros so the WASM stack is left in a consistent state,
+            //   2. Notifies the stub-call callback (if any) — this surfaces the
+            //      call in the full-node logs without pulling `log` into `lib/`,
+            //   3. Returns a benign default: `Err` tag for `Result<...>` returns,
+            //      empty `Vec<u8>` for plain byte-vec returns, `false` for the
+            //      single bool return, `()` for the two lifecycle calls.
+            //
+            // See docs/midnight-integration.md §5.1.4 and the exit criteria in
+            // §5 Phase 1. The real semantics land in Phases 2–4.
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_set_default_storage_version_1
+            | HostFunction::ext_ledger_8_bridge_flush_storage_version_1 => {
+                self.inner.common.midnight_ctx.note_stub_call(host_fn.name());
+                HostVm::ReadyToRun(ReadyToRun {
+                    inner: self.inner,
+                    resume_value: None,
+                })
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_get_version_version_1 => {
+                self.inner.common.midnight_ctx.note_stub_call(host_fn.name());
+                let result = midnight::default_empty_vec_scale();
+                self.inner
+                    .alloc_write_and_return_pointer_size(host_fn.name(), iter::once(&result))
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_post_block_update_version_1 => {
+                let _state_key = expect_pointer_size_raw!(0);
+                let _block_context = expect_pointer_size_raw!(1);
+                self.inner.common.midnight_ctx.note_stub_call(host_fn.name());
+                let result = midnight::default_err_scale();
+                self.inner
+                    .alloc_write_and_return_pointer_size(host_fn.name(), iter::once(&result))
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_apply_transaction_version_1
+            | HostFunction::ext_ledger_8_bridge_apply_system_transaction_version_1
+            | HostFunction::ext_ledger_8_bridge_validate_guaranteed_execution_version_1 => {
+                let _state_key = expect_pointer_size_raw!(0);
+                let _tx = expect_pointer_size_raw!(1);
+                let _block_context = expect_pointer_size_raw!(2);
+                let _runtime_version = expect_u32!(3);
+                self.inner.common.midnight_ctx.note_stub_call(host_fn.name());
+                let result = midnight::default_err_scale();
+                self.inner
+                    .alloc_write_and_return_pointer_size(host_fn.name(), iter::once(&result))
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_validate_transaction_version_1 => {
+                let _state_key = expect_pointer_size_raw!(0);
+                let _tx = expect_pointer_size_raw!(1);
+                let _block_context = expect_pointer_size_raw!(2);
+                let _runtime_version = expect_u32!(3);
+                // max_weight: u64 occupies slot 4 as raw I64; not decoded.
+                self.inner.common.midnight_ctx.note_stub_call(host_fn.name());
+                let result = midnight::default_err_scale();
+                self.inner
+                    .alloc_write_and_return_pointer_size(host_fn.name(), iter::once(&result))
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_get_contract_state_version_1
+            | HostFunction::ext_ledger_8_bridge_get_zswap_chain_state_version_1
+            | HostFunction::ext_ledger_8_bridge_get_unclaimed_amount_version_1 => {
+                let _state_key = expect_pointer_size_raw!(0);
+                let _second = expect_pointer_size_raw!(1);
+                self.inner.common.midnight_ctx.note_stub_call(host_fn.name());
+                let result = midnight::default_err_scale();
+                self.inner
+                    .alloc_write_and_return_pointer_size(host_fn.name(), iter::once(&result))
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_get_decoded_transaction_version_1
+            | HostFunction::ext_ledger_8_bridge_get_ledger_parameters_version_1
+            | HostFunction::ext_ledger_8_bridge_get_zswap_state_root_version_1
+            | HostFunction::ext_ledger_8_bridge_get_ledger_state_root_version_1 => {
+                let _arg0 = expect_pointer_size_raw!(0);
+                self.inner.common.midnight_ctx.note_stub_call(host_fn.name());
+                let result = midnight::default_err_scale();
+                self.inner
+                    .alloc_write_and_return_pointer_size(host_fn.name(), iter::once(&result))
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_get_transaction_cost_version_1 => {
+                let _state_key = expect_pointer_size_raw!(0);
+                let _tx = expect_pointer_size_raw!(1);
+                let _block_context = expect_pointer_size_raw!(2);
+                // max_weight: u64 (slot 3).
+                self.inner.common.midnight_ctx.note_stub_call(host_fn.name());
+                let result = midnight::default_err_scale();
+                self.inner
+                    .alloc_write_and_return_pointer_size(host_fn.name(), iter::once(&result))
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_is_governance_allowed_system_tx_version_1 => {
+                let _system_tx = expect_pointer_size_raw!(0);
+                self.inner.common.midnight_ctx.note_stub_call(host_fn.name());
+                HostVm::ReadyToRun(ReadyToRun {
+                    inner: self.inner,
+                    resume_value: Some(vm::WasmValue::I32(0)),
+                })
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_construct_cnight_generates_dust_event_version_1 => {
+                let _value = expect_pointer_size_raw!(0);
+                let _owner = expect_pointer_size_raw!(1);
+                // time: u64 (slot 2), action: u8 (slot 3 as I32), nonce fat-ptr (slot 4).
+                self.inner.common.midnight_ctx.note_stub_call(host_fn.name());
+                let result = midnight::default_err_scale();
+                self.inner
+                    .alloc_write_and_return_pointer_size(host_fn.name(), iter::once(&result))
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_construct_cnight_generates_dust_system_tx_version_1 => {
+                let _events = expect_pointer_size_raw!(0);
+                self.inner.common.midnight_ctx.note_stub_call(host_fn.name());
+                let result = midnight::default_err_scale();
+                self.inner
+                    .alloc_write_and_return_pointer_size(host_fn.name(), iter::once(&result))
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_construct_distribute_night_cardano_bridge_system_tx_version_1 => {
+                let _amount = expect_pointer_size_raw!(0);
+                let _target = expect_pointer_size_raw!(1);
+                let _nonce = expect_pointer_size_raw!(2);
+                self.inner.common.midnight_ctx.note_stub_call(host_fn.name());
+                let result = midnight::default_err_scale();
+                self.inner
+                    .alloc_write_and_return_pointer_size(host_fn.name(), iter::once(&result))
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_construct_distribute_reserve_system_tx_version_1
+            | HostFunction::ext_ledger_8_bridge_construct_distribute_treasury_system_tx_version_1 => {
+                let _amount = expect_pointer_size_raw!(0);
+                self.inner.common.midnight_ctx.note_stub_call(host_fn.name());
+                let result = midnight::default_err_scale();
+                self.inner
+                    .alloc_write_and_return_pointer_size(host_fn.name(), iter::once(&result))
             }
         }
     }

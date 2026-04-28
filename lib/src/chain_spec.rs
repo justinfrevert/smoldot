@@ -118,6 +118,7 @@ impl ChainSpec {
             heap_pages,
             exec_hint: executor::vm::ExecHint::ValidateAndExecuteOnce,
             allow_unresolved_imports: true,
+            midnight_ctx: None,
         })
         .map_err(FromGenesisStorageError::VmInitialization)?;
 
@@ -127,8 +128,18 @@ impl ChainSpec {
             .state_version
             .unwrap_or(trie::TrieEntryVersion::V0);
 
-        let mut chain_information_build = build::ChainInformationBuild::new(build::Config {
-            finalized_block_header: build::ConfigFinalizedBlockHeader::Genesis {
+        // If a `genesisHeader` was supplied in the chain spec, use it verbatim. This is required
+        // for chains whose genesis header contains extrinsics or digest items (e.g. Midnight),
+        // where reconstructing from `(state_trie_root, empty_digest)` would give the wrong hash.
+        let finalized_block_header = if let Some(raw) =
+            self.client_spec.genesis_header.as_ref()
+        {
+            build::ConfigFinalizedBlockHeader::Any {
+                scale_encoded_header: raw.0.clone(),
+                known_finality: None,
+            }
+        } else {
+            build::ConfigFinalizedBlockHeader::Genesis {
                 state_trie_root_hash: {
                     match self.genesis_storage() {
                         GenesisStorage::TrieRootHash(hash) => *hash,
@@ -159,7 +170,11 @@ impl ChainSpec {
                         }
                     }
                 },
-            },
+            }
+        };
+
+        let mut chain_information_build = build::ChainInformationBuild::new(build::Config {
+            finalized_block_header,
             block_number_bytes: usize::from(self.block_number_bytes()),
             runtime: vm_prototype,
         });

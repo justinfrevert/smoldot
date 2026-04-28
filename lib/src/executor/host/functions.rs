@@ -21,12 +21,16 @@
 use crate::executor::vm;
 
 macro_rules! host_functions {
-    ($($ext:ident,)*) => {
+    ($(
+        $(#[$attr:meta])*
+        $ext:ident,
+    )*) => {
         /// List of possible host functions.
         #[derive(Debug, Copy, Clone, PartialEq, Eq)]
         #[allow(non_camel_case_types)]
         pub enum HostFunction {
             $(
+                $(#[$attr])*
                 $ext,
             )*
         }
@@ -35,8 +39,11 @@ macro_rules! host_functions {
             /// Returns a host function given its name.
             pub fn by_name(name: &str) -> Option<Self> {
                 $(
-                    if name == stringify!($ext) {
-                        return Some(HostFunction::$ext);
+                    $(#[$attr])*
+                    {
+                        if name == stringify!($ext) {
+                            return Some(HostFunction::$ext);
+                        }
                     }
                 )*
                 None
@@ -46,6 +53,7 @@ macro_rules! host_functions {
             pub fn name(&self) -> &'static str {
                 match self {
                     $(
+                        $(#[$attr])*
                         HostFunction::$ext => stringify!($ext),
                     )*
                 }
@@ -158,6 +166,59 @@ host_functions! {
     ext_panic_handler_abort_on_panic_version_1,
     ext_transaction_index_index_version_1,
     ext_transaction_index_renew_version_1,
+
+    // --- Midnight `ext_ledger_8_bridge_*_version_1` host functions ---
+    // Source of truth: mn2/ledger/src/host_api/ledger_8.rs. The trait name
+    // `Ledger8Bridge` maps to the wasm prefix `ext_ledger_8_bridge_`, and
+    // every method takes `_version_1`. Signatures mirror what Substrate's
+    // `#[runtime_interface]` + `pass_by` codegen emits: `PassFatPointerAnd*`
+    // becomes `i64` (packed `(size << 32) | ptr`), `AllocateAndReturn*`
+    // becomes an `i64` return, primitive `u32`/`u8`/`bool` become `i32`,
+    // and `u64` stays `i64`.
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_set_default_storage_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_flush_storage_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_post_block_update_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_get_version_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_apply_transaction_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_apply_system_transaction_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_validate_transaction_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_validate_guaranteed_execution_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_get_contract_state_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_get_decoded_transaction_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_get_zswap_chain_state_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_get_unclaimed_amount_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_get_ledger_parameters_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_get_transaction_cost_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_get_zswap_state_root_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_is_governance_allowed_system_tx_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_get_ledger_state_root_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_construct_cnight_generates_dust_event_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_construct_cnight_generates_dust_system_tx_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_construct_distribute_night_cardano_bridge_system_tx_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_construct_distribute_reserve_system_tx_version_1,
+    #[cfg(feature = "midnight")]
+    ext_ledger_8_bridge_construct_distribute_treasury_system_tx_version_1,
 }
 
 impl HostFunction {
@@ -463,6 +524,105 @@ impl HostFunction {
             }
             HostFunction::ext_transaction_index_renew_version_1 => {
                 crate::signature!((vm::ValueType::I32, vm::ValueType::I32) => ())
+            }
+
+            // --- Midnight `ext_ledger_8_bridge_*_version_1` host functions ---
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_set_default_storage_version_1 => {
+                crate::signature!(() => ())
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_flush_storage_version_1 => {
+                crate::signature!(() => ())
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_post_block_update_version_1 => {
+                // (state_key: &[u8], block_context: BlockContext) -> Result<Vec<u8>, Err>
+                crate::signature!((vm::ValueType::I64, vm::ValueType::I64) => vm::ValueType::I64)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_get_version_version_1 => {
+                // () -> Vec<u8>
+                crate::signature!(() => vm::ValueType::I64)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_apply_transaction_version_1 => {
+                // (state_key, tx, block_context, runtime_version: u32)
+                crate::signature!((vm::ValueType::I64, vm::ValueType::I64, vm::ValueType::I64, vm::ValueType::I32) => vm::ValueType::I64)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_apply_system_transaction_version_1 => {
+                crate::signature!((vm::ValueType::I64, vm::ValueType::I64, vm::ValueType::I64, vm::ValueType::I32) => vm::ValueType::I64)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_validate_transaction_version_1 => {
+                // (state_key, tx, block_context, runtime_version: u32, max_weight: u64)
+                crate::signature!((vm::ValueType::I64, vm::ValueType::I64, vm::ValueType::I64, vm::ValueType::I32, vm::ValueType::I64) => vm::ValueType::I64)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_validate_guaranteed_execution_version_1 => {
+                crate::signature!((vm::ValueType::I64, vm::ValueType::I64, vm::ValueType::I64, vm::ValueType::I32) => vm::ValueType::I64)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_get_contract_state_version_1 => {
+                crate::signature!((vm::ValueType::I64, vm::ValueType::I64) => vm::ValueType::I64)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_get_decoded_transaction_version_1 => {
+                crate::signature!((vm::ValueType::I64) => vm::ValueType::I64)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_get_zswap_chain_state_version_1 => {
+                crate::signature!((vm::ValueType::I64, vm::ValueType::I64) => vm::ValueType::I64)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_get_unclaimed_amount_version_1 => {
+                crate::signature!((vm::ValueType::I64, vm::ValueType::I64) => vm::ValueType::I64)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_get_ledger_parameters_version_1 => {
+                crate::signature!((vm::ValueType::I64) => vm::ValueType::I64)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_get_transaction_cost_version_1 => {
+                // (state_key, tx, block_context, max_weight: u64)
+                crate::signature!((vm::ValueType::I64, vm::ValueType::I64, vm::ValueType::I64, vm::ValueType::I64) => vm::ValueType::I64)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_get_zswap_state_root_version_1 => {
+                crate::signature!((vm::ValueType::I64) => vm::ValueType::I64)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_is_governance_allowed_system_tx_version_1 => {
+                // bool return -> i32
+                crate::signature!((vm::ValueType::I64) => vm::ValueType::I32)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_get_ledger_state_root_version_1 => {
+                crate::signature!((vm::ValueType::I64) => vm::ValueType::I64)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_construct_cnight_generates_dust_event_version_1 => {
+                // (value: u128 via fat-ptr, owner: &[u8], time: u64, action: u8, nonce: [u8;32] via fat-ptr)
+                crate::signature!((vm::ValueType::I64, vm::ValueType::I64, vm::ValueType::I64, vm::ValueType::I32, vm::ValueType::I64) => vm::ValueType::I64)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_construct_cnight_generates_dust_system_tx_version_1 => {
+                // (events: Vec<Vec<u8>> via fat-ptr)
+                crate::signature!((vm::ValueType::I64) => vm::ValueType::I64)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_construct_distribute_night_cardano_bridge_system_tx_version_1 => {
+                // (amount: u128, target_address_bytes: &[u8], nonce_bytes: [u8;32])
+                crate::signature!((vm::ValueType::I64, vm::ValueType::I64, vm::ValueType::I64) => vm::ValueType::I64)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_construct_distribute_reserve_system_tx_version_1 => {
+                crate::signature!((vm::ValueType::I64) => vm::ValueType::I64)
+            }
+            #[cfg(feature = "midnight")]
+            HostFunction::ext_ledger_8_bridge_construct_distribute_treasury_system_tx_version_1 => {
+                crate::signature!((vm::ValueType::I64) => vm::ValueType::I64)
             }
         }
     }

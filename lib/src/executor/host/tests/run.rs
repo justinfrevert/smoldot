@@ -38,6 +38,7 @@ fn function_to_run_doesnt_exist() {
     for exec_hint in ExecHint::available_engines() {
         let host_vm = HostVmPrototype::new(Config {
             allow_unresolved_imports: false,
+            midnight_ctx: None,
             exec_hint,
             heap_pages: HeapPages::new(1024),
             module: &module_bytes,
@@ -72,6 +73,7 @@ fn function_to_run_invalid_params() {
     for exec_hint in ExecHint::available_engines() {
         let host_vm = HostVmPrototype::new(Config {
             allow_unresolved_imports: false,
+            midnight_ctx: None,
             exec_hint,
             heap_pages: HeapPages::new(1024),
             module: &module_bytes,
@@ -204,6 +206,7 @@ fn input_provided_correctly() {
     for exec_hint in ExecHint::available_engines() {
         let proto = HostVmPrototype::new(Config {
             allow_unresolved_imports: false,
+            midnight_ctx: None,
             exec_hint,
             heap_pages: HeapPages::new(1024),
             module: &module_bytes,
@@ -234,6 +237,7 @@ fn input_provided_correctly() {
     for exec_hint in ExecHint::available_engines() {
         let proto = HostVmPrototype::new(Config {
             allow_unresolved_imports: false,
+            midnight_ctx: None,
             exec_hint,
             heap_pages: HeapPages::new(1024),
             module: &module_bytes,
@@ -265,6 +269,7 @@ fn input_provided_correctly() {
     for exec_hint in ExecHint::available_engines() {
         let proto = HostVmPrototype::new(Config {
             allow_unresolved_imports: false,
+            midnight_ctx: None,
             exec_hint,
             heap_pages: HeapPages::new(1024),
             module: &module_bytes,
@@ -379,6 +384,7 @@ fn large_input_provided_correctly() {
     for exec_hint in ExecHint::available_engines() {
         let proto = HostVmPrototype::new(Config {
             allow_unresolved_imports: false,
+            midnight_ctx: None,
             exec_hint,
             heap_pages: HeapPages::new(1024),
             module: &module_bytes,
@@ -450,6 +456,7 @@ fn return_value_works() {
     for exec_hint in ExecHint::available_engines() {
         let proto = HostVmPrototype::new(Config {
             allow_unresolved_imports: false,
+            midnight_ctx: None,
             exec_hint,
             heap_pages: HeapPages::new(1024),
             module: &module_bytes,
@@ -512,6 +519,7 @@ fn bad_return_value() {
     for exec_hint in ExecHint::available_engines() {
         let proto = HostVmPrototype::new(Config {
             allow_unresolved_imports: false,
+            midnight_ctx: None,
             exec_hint,
             heap_pages: HeapPages::new(1024),
             module: &module_bytes,
@@ -579,6 +587,7 @@ fn returned_ptr_out_of_range() {
     for exec_hint in ExecHint::available_engines() {
         let proto = HostVmPrototype::new(Config {
             allow_unresolved_imports: false,
+            midnight_ctx: None,
             exec_hint,
             heap_pages: HeapPages::new(1024),
             module: &module_bytes,
@@ -646,6 +655,7 @@ fn returned_size_out_of_range() {
     for exec_hint in ExecHint::available_engines() {
         let proto = HostVmPrototype::new(Config {
             allow_unresolved_imports: false,
+            midnight_ctx: None,
             exec_hint,
             heap_pages: HeapPages::new(1024),
             module: &module_bytes,
@@ -720,6 +730,7 @@ fn unresolved_host_function_called() {
     for exec_hint in ExecHint::available_engines() {
         match HostVmPrototype::new(Config {
             allow_unresolved_imports: false,
+            midnight_ctx: None,
             exec_hint,
             heap_pages: HeapPages::new(1024),
             module: &module_bytes,
@@ -730,6 +741,7 @@ fn unresolved_host_function_called() {
 
         let proto = HostVmPrototype::new(Config {
             allow_unresolved_imports: true,
+            midnight_ctx: None,
             exec_hint,
             heap_pages: HeapPages::new(1024),
             module: &module_bytes,

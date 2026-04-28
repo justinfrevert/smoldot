@@ -2045,6 +2045,7 @@ impl<TSrc, TRq> BuildRuntime<TSrc, TRq> {
             heap_pages: decoded_heap_pages,
             exec_hint,
             allow_unresolved_imports,
+            midnight_ctx: None,
         }) {
             Ok(runtime) => runtime,
             Err(err) => {

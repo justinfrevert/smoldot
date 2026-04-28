@@ -94,6 +94,7 @@ fn basic_core_version() {
             heap_pages: HeapPages::new(2048),
             exec_hint,
             allow_unresolved_imports: true,
+            midnight_ctx: None,
         })
         .unwrap();
 
@@ -138,6 +139,7 @@ fn min_requirements() {
     for exec_hint in ExecHint::available_engines() {
         HostVmPrototype::new(Config {
             allow_unresolved_imports: false,
+            midnight_ctx: None,
             exec_hint,
             heap_pages: HeapPages::new(1024),
             module: &module_bytes,

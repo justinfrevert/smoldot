@@ -108,6 +108,22 @@ pub struct CliOptionsRun {
     /// chain is not a parachain.
     #[arg(long, default_value = "256M", value_parser = parse_max_bytes)]
     pub relay_chain_database_cache_size: MaxBytes,
+    /// PostgreSQL connection URL for a Cardano db-sync instance. When set,
+    /// smoldot will source the `ntobsrve` and `faobsrve` inherent payloads
+    /// from this database instead of using the dev-mode replay provider.
+    /// Falls back to the `CARDANO_DBSYNC_URL` environment variable when the
+    /// flag is absent. See docs/cardano-dbsync-integration.md.
+    #[cfg(feature = "midnight")]
+    #[arg(long)]
+    pub cardano_dbsync_url: Option<String>,
+    /// Path to a JSON file containing the Midnight-side Cardano-observation
+    /// configuration (`CNightAddresses`): mapping validator address,
+    /// cNight policy id, auth-token asset name, cNight asset name. See
+    /// docs/cardano-dbsync-integration.md §7 OQ#2. Required whenever
+    /// `--cardano-dbsync-url` is set; ignored otherwise.
+    #[cfg(feature = "midnight")]
+    #[arg(long)]
+    pub cardano_cnight_config_path: Option<PathBuf>,
 }
 
 #[derive(Debug, clap::Parser)]

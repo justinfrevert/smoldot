@@ -9,6 +9,22 @@ repository.workspace = true
 include.workspace = true
 default-run = "full-node"
 
+[features]
+# Midnight chain support: compiles the Cardano db-sync follower and the
+# bridge host-fn stubs (see docs/midnight-integration.md and
+# docs/cardano-dbsync-integration.md). Default-on because full-node is
+# currently shipped as a Midnight follower; flip off to build a minimal
+# stock-Substrate full node.
+default = ["midnight"]
+midnight = [
+    "smoldot/midnight",
+    "dep:parity-scale-codec",
+    "dep:sqlx",
+    "dep:async-compat",
+    "dep:rusqlite",
+    "dep:cardano-serialization-lib",
+]
+
 [[bin]]
 name = "full-node"
 path = "bin/main.rs"
@@ -27,10 +43,34 @@ futures-channel = "0.3.31"
 futures-lite = { version = "2.3.0", default-features = false, features = ["alloc"] }
 futures-util = { version = "0.3.27", default-features = false }
 hashbrown = { version = "0.16.0", default-features = false }
-hex = { version = "0.4.3", default-features = false }
+hex = { version = "0.4.3", default-features = false, features = ["alloc", "serde"] }
 humantime = { version = "2.1.0", default-features = false }
 lru = { version = "0.16.3", default-features = false, features = ["hashbrown"] }
 mick-jaeger = "0.1.8"
+# SCALE codec: standalone, not a Substrate crate. `cargo tree` has been
+# verified to contain no `sp-/sc-/frame-/substrate-` transitives, so this
+# does not violate the no-Substrate-deps constraint from
+# docs/midnight-integration.md §2. Used by `cardano_follower/` to encode the
+# Midnight custom inherent payloads (ntobsrve, faobsrve). Optional so that a
+# non-midnight build pulls nothing extra.
+parity-scale-codec = { version = "3.7", features = ["derive"], optional = true }
+# Postgres client for the Cardano db-sync follower. Runtime is tokio because
+# sqlx only supports tokio or async-std; we bridge to smoldot's `smol`
+# executor via `async-compat`. Narrow feature set: no compile-time query
+# checking (requires a live DB at build time, which we don't want in CI),
+# no other backends. See docs/cardano-dbsync-integration.md §4.2.
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "macros", "chrono", "json"], optional = true }
+async-compat = { version = "0.2", optional = true }
+# Sidecar SQLite for persisting the Cardano cursor across restarts. A
+# separate file alongside smoldot's main block DB, not folded into it, so
+# this code doesn't reach into `smoldot`'s internal DB schema.
+rusqlite = { version = "0.32", features = ["bundled"], optional = true }
+# Cardano-native type handling: Bech32 address parsing, reward-address
+# construction, and Plutus datum decoding for the ntobsrve / faobsrve
+# inherent producers. Standalone crate (same one used by the Cardano JS
+# SDK); `cargo tree` has been verified to pull no `sp-/sc-/frame-`
+# transitives. See docs/cardano-dbsync-integration.md §CA-2.
+cardano-serialization-lib = { version = "14", optional = true }
 rand = "0.8.5"
 serde = { version = "1.0.183", default-features = false, features = ["derive"] }
 serde_json = { version = "1.0.104", default-features = false, features = ["std"] }
@@ -40,3 +80,6 @@ smol = "2.0.0"
 smoldot = { version = "0.21.0", path = "../lib", default-features = false, features = ["database-sqlite", "std", "wasmtime"] }
 terminal_size = "0.4.0"
 zeroize = { version = "1.7.0", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+tempfile = "3"

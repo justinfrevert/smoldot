@@ -389,6 +389,13 @@ async fn run(cli_options: cli::CliOptionsRun) {
         },
         log_callback: log_callback.clone(),
         jaeger_agent: cli_options.jaeger,
+        #[cfg(feature = "midnight")]
+        cardano_dbsync_url: cli_options
+            .cardano_dbsync_url
+            .clone()
+            .or_else(|| std::env::var("CARDANO_DBSYNC_URL").ok()),
+        #[cfg(feature = "midnight")]
+        cardano_cnight_config_path: cli_options.cardano_cnight_config_path.clone(),
     })
     .await;
 

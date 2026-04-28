@@ -104,6 +104,7 @@ impl RuntimeCachesService {
                                             heap_pages,
                                             exec_hint: executor::vm::ExecHint::ValidateAndCompile,
                                             allow_unresolved_imports: true, // TODO: configurable? or if not, document
+                                            midnight_ctx: None,
                                         },
                                     )
                                     .map_err(GetError::InvalidRuntime),

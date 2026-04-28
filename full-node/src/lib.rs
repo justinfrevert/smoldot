@@ -35,6 +35,8 @@ use smoldot::{
 };
 use std::{array, borrow::Cow, io, iter, mem, net::SocketAddr, path::PathBuf, sync::Arc};
 
+#[cfg(feature = "midnight")]
+mod cardano_follower;
 mod consensus_service;
 mod database_thread;
 mod jaeger_service;
@@ -60,6 +62,19 @@ pub struct Config<'a> {
     pub log_callback: Arc<dyn LogCallback + Send + Sync>,
     /// Address of a Jaeger agent to send traces to. If `None`, do not send Jaeger traces.
     pub jaeger_agent: Option<SocketAddr>,
+    /// PostgreSQL connection URL for a Cardano db-sync instance. When
+    /// `Some`, the Midnight integration sources the `ntobsrve` and
+    /// `faobsrve` inherent payloads from that database instead of the
+    /// dev-mode replay provider. Only consulted when the `midnight` feature
+    /// is enabled. See `docs/cardano-dbsync-integration.md`.
+    #[cfg(feature = "midnight")]
+    pub cardano_dbsync_url: Option<String>,
+    /// Path to the JSON `CNightAddresses` file (see
+    /// `cardano_follower::config::CNightConfig`). Required when
+    /// `cardano_dbsync_url` is `Some`; ignored otherwise. Loaded once at
+    /// startup; failures to parse or validate are fatal.
+    #[cfg(feature = "midnight")]
+    pub cardano_cnight_config_path: Option<PathBuf>,
 }
 
 /// See [`ChainConfig::json_rpc_listen`].
@@ -252,6 +267,25 @@ pub enum StartError {
     RelayChainKeystoreInit(io::Error),
     /// Error initializing the Jaeger service.
     JaegerInit(io::Error),
+    /// The `--cardano-dbsync-url` flag was set, but smoldot could not
+    /// establish a usable connection to the Postgres instance or its
+    /// schema is outside the supported range.
+    #[cfg(feature = "midnight")]
+    #[display("failed to initialize Cardano db-sync follower: {_0}")]
+    CardanoFollowerInit(cardano_follower::ConnectError),
+    /// `--cardano-dbsync-url` was supplied without a corresponding
+    /// `--cardano-cnight-config-path`. The config is mandatory whenever
+    /// smoldot sources live inherents, so refuse to start rather than
+    /// silently producing empty payloads.
+    #[cfg(feature = "midnight")]
+    #[display(
+        "--cardano-dbsync-url is set but --cardano-cnight-config-path is not; both or neither"
+    )]
+    CardanoCNightConfigMissing,
+    /// The cNight config file could not be read or parsed.
+    #[cfg(feature = "midnight")]
+    #[display("failed to load cNight config: {_0}")]
+    CardanoCNightConfigLoad(cardano_follower::CNightConfigLoadError),
 }
 
 /// Error potentially returned by [`Client::relay_chain_send_json_rpc_request`].
@@ -342,6 +376,12 @@ pub async fn start(mut config: Config<'_>) -> Result<Client, StartError> {
         LogLevel::Debug,
         format!("sqlite-version; version={}", full_sqlite::sqlite_version()),
     );
+
+    // Snapshot the DB path before open_database consumes it. Needed so
+    // the Cardano cursor sidecar can live alongside the main SQLite file
+    // regardless of whether `--tmp` moved us to in-memory mode.
+    #[cfg(feature = "midnight")]
+    let sqlite_database_path_snapshot = config.chain.sqlite_database_path.clone();
 
     let (database, database_existed) = {
         let (db, existed) = open_database(
@@ -589,6 +629,67 @@ pub async fn start(mut config: Config<'_>) -> Result<Client, StartError> {
         keystore
     });
 
+    // Construct the Cardano db-sync follower, if a URL was supplied, and
+    // the sidecar cursor store. The cursor store always exists under the
+    // `midnight` feature because even the dev-mode replay provider needs
+    // a cross-restart position. Storage path is next to the main SQLite
+    // DB (or `:memory:` under `--tmp`).
+    //
+    // The cNight config file is required iff the dbsync URL is set — we
+    // can't build inherent payloads without the addresses / policy ids.
+    // Fail fast at startup if one is set without the other.
+    #[cfg(feature = "midnight")]
+    let cardano_follower = match (
+        config.cardano_dbsync_url.as_deref(),
+        config.cardano_cnight_config_path.as_deref(),
+    ) {
+        (Some(url), Some(cfg_path)) => {
+            let follower_cfg = cardano_follower::CardanoFollowerConfig::load(cfg_path)
+                .map_err(StartError::CardanoCNightConfigLoad)?;
+            config.log_callback.log(
+                LogLevel::Info,
+                format!(
+                    "cardano-cnight-config-loaded; mapping_validator_address={}; cnight_asset_name={}; council_address={}; technical_committee_address={}",
+                    follower_cfg.cnight.mapping_validator_address,
+                    follower_cfg.cnight.cnight_asset_name,
+                    follower_cfg.federated_authority.council_address,
+                    follower_cfg.federated_authority.technical_committee_address,
+                ),
+            );
+            Some(
+                cardano_follower::CardanoFollower::connect(
+                    url,
+                    Arc::new(follower_cfg),
+                    config.log_callback.clone(),
+                )
+                .await
+                .map_err(StartError::CardanoFollowerInit)?,
+            )
+        }
+        (Some(_), None) => return Err(StartError::CardanoCNightConfigMissing),
+        (None, _) => None,
+    };
+    #[cfg(feature = "midnight")]
+    let cardano_cursor_store = {
+        let cursor_path = sqlite_database_path_snapshot
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|dir| dir.join("cardano-cursor.sqlite"));
+        let store = cardano_follower::CursorStore::open(cursor_path.as_deref())
+            .expect("opening an in-memory sqlite cursor store must not fail");
+        let store = Arc::new(store);
+        if let Ok(Some(pos)) = store.load() {
+            config.log_callback.log(
+                LogLevel::Info,
+                format!(
+                    "cardano-cursor-resumed; block_number={}; tx_index_in_block={}",
+                    pos.block_number, pos.tx_index_in_block
+                ),
+            );
+        }
+        store
+    };
+
     let consensus_service = consensus_service::ConsensusService::new(consensus_service::Config {
         tasks_executor: {
             let executor = config.tasks_executor.clone();
@@ -603,6 +704,10 @@ pub async fn start(mut config: Config<'_>) -> Result<Client, StartError> {
         keystore,
         jaeger_service: jaeger_service.clone(),
         slot_duration_author_ratio: 43691_u16,
+        #[cfg(feature = "midnight")]
+        cardano_follower: cardano_follower.clone(),
+        #[cfg(feature = "midnight")]
+        cardano_cursor_store: Some(cardano_cursor_store.clone()),
     })
     .await
     .map_err(StartError::ConsensusServiceInit)?;
@@ -646,6 +751,11 @@ pub async fn start(mut config: Config<'_>) -> Result<Client, StartError> {
                 }),
                 jaeger_service, // TODO: consider passing a different jaeger service with a different service name
                 slot_duration_author_ratio: 43691_u16,
+                // The relay chain isn't Midnight, so no Cardano data.
+                #[cfg(feature = "midnight")]
+                cardano_follower: None,
+                #[cfg(feature = "midnight")]
+                cardano_cursor_store: None,
             })
             .await
             .map_err(StartError::RelayChainConsensusServiceInit)?,
@@ -857,6 +967,7 @@ async fn open_database(
                 .unwrap(),
                 exec_hint: executor::vm::ExecHint::ValidateAndExecuteOnce,
                 allow_unresolved_imports: true,
+                midnight_ctx: None,
             })
             .unwrap()
             .runtime_version()

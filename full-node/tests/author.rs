@@ -40,6 +40,10 @@ fn basic_block_generated() {
             tasks_executor: Arc::new(|task| smol::spawn(task).detach()),
             log_callback: Arc::new(move |_, _| {}),
             jaeger_agent: None,
+            #[cfg(feature = "midnight")]
+            cardano_dbsync_url: None,
+            #[cfg(feature = "midnight")]
+            cardano_cnight_config_path: None,
         })
         .await
         .unwrap();

@@ -43,7 +43,7 @@ use alloc::{borrow::Cow, vec::Vec};
 use core::{iter, marker::PhantomData, num::NonZero, ops, time::Duration};
 
 pub use crate::executor::vm::ExecHint;
-pub use blocks_tree::{CommitVerifyError, JustificationVerifyError};
+pub use blocks_tree::{CommitVerifyError, FinalityVerifyError, JustificationVerifyError};
 pub use warp_sync::{
     BuildChainInformationError as WarpSyncBuildChainInformationError,
     BuildRuntimeError as WarpSyncBuildRuntimeError, ConfigCodeTrieNodeHint, VerifyFragmentError,

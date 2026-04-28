@@ -285,6 +285,7 @@ impl SqliteFullDatabase {
                         exec_hint:
                             executor::vm::ExecHint::ExecuteOnceWithNonDeterministicValidation,
                         allow_unresolved_imports: true,
+                        midnight_ctx: None,
                     }) else {
                         todo!()
                     };

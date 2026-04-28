@@ -3097,6 +3097,7 @@ fn compile_runtime<TPlat: PlatformRef>(
         heap_pages,
         exec_hint,
         allow_unresolved_imports: false,
+        midnight_ctx: None,
     }) {
         Ok(vm) => Ok(vm),
         Err(executor::host::NewErr::VirtualMachine(
@@ -3110,6 +3111,7 @@ fn compile_runtime<TPlat: PlatformRef>(
                 heap_pages,
                 exec_hint,
                 allow_unresolved_imports: true,
+                midnight_ctx: None,
             }) {
                 Ok(vm) => {
                     log!(

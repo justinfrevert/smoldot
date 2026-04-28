@@ -1,0 +1,136 @@
+<!doctype html>
+<!--
+  Smoldot
+  Copyright (C) 2019-2026  Parity Technologies (UK) Ltd.
+  SPDX-License-Identifier: GPL-3.0-or-later WITH Classpath-exception-2.0
+
+  Minimal browser smoke test for the midnight-feature build of
+  smoldot-light. Loads the local `dist/mjs/index-browser.js` ESM
+  bundle, starts a smoldot client, adds the Midnight chain, and shows
+  running output.
+
+  How to run:
+    1. From the repo root, build the JS package with the midnight feature:
+         cd wasm-node/javascript
+         npm install
+         npm run build:midnight
+    2. In a separate shell, run a static file server from this directory:
+         cd wasm-node/javascript
+         python3 -m http.server 8000
+    3. Make sure your Midnight node is reachable over WebSocket from a
+       browser (default Docker dev mode is TCP-only — restart with
+       `--listen-addr /ip4/0.0.0.0/tcp/30334/ws` or run a libp2p WS
+       proxy). Update the chain spec's `bootNodes` accordingly.
+    4. Open: http://127.0.0.1:8000/demo/midnight-browser.html
+       Pass the chain-spec URL as `?spec=...` if it's not at the
+       default path.
+
+  This file intentionally avoids any bundler — the import map below
+  pins paths to the freshly-built `./dist/mjs/...` files. For a real
+  webapp, depend on the published `smoldot` package (or vendor this
+  one) and use Vite / Webpack / esbuild.
+-->
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>smoldot midnight browser demo</title>
+    <style>
+        body { font: 13px/1.5 ui-monospace, Menlo, monospace; padding: 1em; background: #0b0e14; color: #c9d1d9; }
+        h1 { font-size: 1em; margin: 0 0 .5em; }
+        pre { white-space: pre-wrap; word-break: break-all; max-height: 80vh; overflow: auto; background: #161b22; padding: .5em; border-radius: 4px; }
+        .ok { color: #56d364; } .warn { color: #d29922; } .err { color: #f85149; } .dim { color: #6e7681; }
+    </style>
+</head>
+<body>
+    <h1>smoldot midnight browser demo</h1>
+    <pre id="log"></pre>
+    <script type="module">
+        const $log = document.getElementById('log');
+        const log = (msg, cls = '') => {
+            const t = new Date().toISOString().slice(11, 23);
+            const span = document.createElement('span');
+            span.className = cls;
+            span.textContent = `[${t}] ${msg}\n`;
+            $log.appendChild(span);
+            $log.scrollTop = $log.scrollHeight;
+            // Also forward to console so headless harnesses (Playwright /
+            // Puppeteer) can observe progress without scraping the DOM.
+            console.log(`[${t}] ${msg}`);
+        };
+
+        const params = new URLSearchParams(location.search);
+        const specUrl = params.get('spec') || '../../demo-chain-specs/midnight-dev.json';
+
+        log(`fetching chain spec from ${specUrl}`, 'dim');
+        const chainSpec = await (await fetch(specUrl)).text();
+        const decoded = JSON.parse(chainSpec);
+        if (!decoded.genesisHeader) {
+            log('chain spec missing `genesisHeader` — see demo/prep-midnight-spec.mjs', 'err');
+            throw new Error('missing genesisHeader');
+        }
+        log(`spec: ${decoded.name} (${decoded.id}); ${decoded.bootNodes?.length || 0} bootNodes`, 'ok');
+
+        // Local ESM bundle. Built by `npm run build:midnight`.
+        const smoldot = await import('../dist/mjs/index-browser.js');
+
+        const client = smoldot.start({
+            maxLogLevel: 3,
+            forbidTcp: true,                // browsers cannot open TCP
+            forbidWs: false,                // /ws (insecure) — OK on http://localhost
+            forbidNonLocalWs: true,         // browsers reject mixed content over https://
+            forbidWss: false,
+            cpuRateLimit: 0.5,
+            logCallback: (level, target, message) => {
+                const cls = level >= 3 ? 'dim' : level === 2 ? 'warn' : 'err';
+                log(`[${target}] ${message}`, cls);
+            },
+        });
+
+        log('addChain…', 'dim');
+        const chain = await client.addChain({ chainSpec });
+        log('chain added; subscribing to finalized heads', 'ok');
+
+        let nextId = 1;
+        const pending = new Map();
+        const subs = new Map();
+        const send = (method, params = []) => {
+            const id = nextId++;
+            return new Promise((resolve, reject) => {
+                pending.set(id, { resolve, reject });
+                chain.sendJsonRpc(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+            });
+        };
+        const sub = (method, params, cb) => send(method, params).then(id => { subs.set(id, cb); return id; });
+
+        (async () => {
+            for (;;) {
+                const raw = await chain.nextJsonRpcResponse();
+                let msg; try { msg = JSON.parse(raw); } catch { continue; }
+                if (msg.id !== undefined && pending.has(msg.id)) {
+                    const { resolve, reject } = pending.get(msg.id);
+                    pending.delete(msg.id);
+                    if (msg.error) reject(new Error(msg.error.message)); else resolve(msg.result);
+                    continue;
+                }
+                const subId = msg?.params?.subscription;
+                if (subId !== undefined && subs.has(subId)) subs.get(subId)(msg.params.result);
+            }
+        })();
+
+        try {
+            const health = await send('system_health');
+            log(`system_health: ${JSON.stringify(health)}`, 'ok');
+            const name = await send('system_chain');
+            log(`system_chain : ${name}`, 'ok');
+            await sub('chain_subscribeFinalizedHeads', [], (head) => {
+                log(`finalized #${parseInt(head.number, 16)} parent=${head.parentHash.slice(0, 14)}…`, 'ok');
+            });
+            await sub('chain_subscribeNewHeads', [], (head) => {
+                log(`new       #${parseInt(head.number, 16)}`, 'dim');
+            });
+        } catch (err) {
+            log(`smoke-test error: ${err.message}`, 'err');
+        }
+    </script>
+</body>
+</html>

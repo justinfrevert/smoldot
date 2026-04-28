@@ -11,6 +11,11 @@ publish = false
 
 [features]
 std = []  # TODO: this `std` feature exists purely in order to bypass weird Cargo behaviour when running `cargo test`
+# Opt-in: bundle Midnight bridge host-function stubs into the browser
+# light-client wasm. Builds without `std` so the resulting wasm32 blob
+# contains no `parking_lot` / `log` / `smol`. Enable from the JS build
+# pipeline by passing `--midnight` to `prepare.mjs`.
+midnight = ["smoldot/midnight", "smoldot-light/midnight"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
