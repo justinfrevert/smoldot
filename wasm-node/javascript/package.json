@@ -1,19 +1,23 @@
 {
-  "name": "smoldot",
-  "version": "2.0.40",
-  "description": "Light client that connects to Polkadot and Substrate-based blockchains",
+  "name": "@jfrevert/smoldot",
+  "version": "2.0.40-midnight.0",
+  "description": "Smoldot light client fork with the Midnight Cargo feature enabled — provides the bridge host-function stubs needed to host a Midnight runtime in-browser. Tracks upstream smoldot 2.0.40.",
   "contributors": [
     "Parity Technologies <admin@parity.io>",
-    "Pierre Krieger <pierre.krieger1708@gmail.com>"
+    "Pierre Krieger <pierre.krieger1708@gmail.com>",
+    "Justin Frevert <justin.frevert@shielded.io>"
   ],
   "license": "GPL-3.0-or-later WITH Classpath-exception-2.0",
-  "homepage": "https://github.com/smol-dot/smoldot",
+  "homepage": "https://github.com/justinfrevert/smoldot",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/smol-dot/smoldot.git"
+    "url": "git+https://github.com/justinfrevert/smoldot.git"
   },
   "bugs": {
-    "url": "https://github.com/smol-dot/smoldot/issues"
+    "url": "https://github.com/justinfrevert/smoldot/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "files": [
     "dist"
@@ -65,7 +69,7 @@
   },
   "scripts": {
     "buildModules": "tsc -p tsconfig-mjs.json && tsc -p tsconfig-cjs.json && bash fix-package-type.sh",
-    "prepublishOnly": "node prepare.mjs --release && rm -rf ./dist && npm run buildModules",
+    "prepublishOnly": "node prepare.mjs --release --midnight && rm -rf ./dist && npm run buildModules",
     "build": "node prepare.mjs --release && rm -rf ./dist && npm run buildModules",
     "build:midnight": "node prepare.mjs --release --midnight && rm -rf ./dist && npm run buildModules",
     "midnight": "node prepare.mjs --debug --midnight && rm -rf ./dist && npm run buildModules && node demo/midnight.mjs",
